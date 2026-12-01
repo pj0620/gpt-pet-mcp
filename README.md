@@ -119,6 +119,24 @@ Refresh the simulator snapshot after a contract change there:
 The brain's own contract tests run against this server with
 `cd ../gpt-pet-v2/python && GPTPET_TEST_PROFILE=real uv run pytest tests/live/test_mcp_live.py -m live`.
 
+The hands-on test of every tool on the real robot, with a tape measure and a camera, is
+`scripts/campaign.py` (one subcommand per station); the first run's results and open issues are in
+[docs/robot-campaign-2026-11-27.md](docs/robot-campaign-2026-11-27.md).
+
+## Real-robot behaviour that differs from the simulator
+
+Same signatures and texts, different mechanics, all from that campaign:
+
+- `do_move MoveLeft/MoveRight` turn 90°, drive and turn back: the mecanum base's strafes slip and
+  yaw (`GPTPET_MCP_SIDESTEP_MODE=strafe` keeps a heading-held strafe for a floor that grips).
+- Forward drives and Nav2 goals stop for what the Kinect depth sees in the lane ahead (bottles,
+  seats, low boxes), which the lidar plane misses: "Moved X of Y m ahead, then blocked by ..." or
+  `failed: blocked by X near (x, z) (seen by the camera N m ahead)`.
+- Drives to objects end 0.7 m from the detected centre (`GPTPET_MCP_OBJECT_STANDOFF_M`).
+- `do_rotate` asks Nav2 for 7° less than requested (`GPTPET_MCP_ROTATE_OVERSHOOT_DEG`).
+- `do_look` reports the commanded tilt; this robot's Kinect for Windows motor does not move yet.
+- `set_nav_goal`'s `speed_mps` is accepted and reported, but drives run at the fixed 0.1 m/s.
+
 ## Robot-side prerequisites (gpt-pet-v2/ros2_ws)
 
 - The Kinect driver fork (`github.com/pj0620/kinect_ros2`) needs the `tilt_deg` parameter (the
