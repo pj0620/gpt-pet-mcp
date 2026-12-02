@@ -128,6 +128,16 @@ controller follows the same decision (motion_model DiffDrive in gpt-pet-v2's nav
 ROTATE_OVERSHOOT_DEG = _env_float("GPTPET_MCP_ROTATE_OVERSHOOT_DEG", 7.0)
 """Nav2's Spin stops this many degrees late on this robot (measured 2026-11-27: 10 -> 17, 30 -> 37,
 90 -> 100); do_rotate asks for the requested angle minus this. 0 disables the correction."""
+TILT_STATUS_TOPIC = "/tilt_guard/status"
+"""The robot-side tilt guard (gpt-pet-v2 bot_ws startup/scripts/tilt_guard.py) zeros every drive
+command while the IMU says the body is tilted (a wheel on something, or lifted) and publishes its
+state here as JSON: stopped, reason, pitch/roll/tilt in degrees, the escape that gets the robot off."""
+TILT_STATUS_MAX_AGE_S = 1.0
+TILT_CHECK = _env_str("GPTPET_MCP_TILT_CHECK", "1") != "0"
+"""Whether the tools watch the guard: a drive ends with "blocked by something under the wheels
+(tilted N°)" the moment the guard stops the robot, and a move that is not the guard's escape is
+refused while it holds. 0 ignores the guard here; the robot-side cut still happens."""
+TILT_BLOCKER = "something under the wheels"
 ROTATE_MIN_DEG = 3.0
 STRAFE_SPEED_MPS = _env_float("GPTPET_MCP_STRAFE_SPEED_MPS", 0.07)
 """Lateral speed. The mecanum base slips sideways on hard floor and yaws while it does, so strafes

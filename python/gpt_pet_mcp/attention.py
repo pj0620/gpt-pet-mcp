@@ -26,6 +26,7 @@ from loguru import logger
 
 from gpt_pet_mcp import config
 from gpt_pet_mcp.contract import attention_off
+from gpt_pet_mcp.ros_bridge import tilt_detail
 
 ACTIVE_STATES = ("aiming", "approaching", "framed", "searching")
 STATES = ("off",) + ACTIVE_STATES + ("lost",)
@@ -363,6 +364,12 @@ class RobotAttentionManager:
             if self._state not in ACTIVE_STATES:
                 return
             drive = self._drive_goal_id
+        # 0. the robot-side tilt guard holds the robot (a wheel on something, or lifted): nothing
+        # we command would move it, so attention ends and says why
+        tilted = robot.bridge.tilt_stop()
+        if tilted is not None:
+            self._finish("off", f"the robot is tilted ({config.TILT_BLOCKER}, {tilt_detail(tilted)})")
+            return
         # 1. an approach drive of our own
         if drive is not None:
             status = robot.nav.status()

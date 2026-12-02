@@ -21,7 +21,7 @@ from loguru import logger
 from nav2_msgs.action import BackUp, DriveOnHeading, Spin
 
 from gpt_pet_mcp import config
-from gpt_pet_mcp.ros_bridge import ActionCall, RosBridge
+from gpt_pet_mcp.ros_bridge import ActionCall, RosBridge, tilt_blocker, tilt_detail
 
 
 def _wrap(angle: float) -> float:
@@ -29,6 +29,8 @@ def _wrap(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 _DIRECTION = {"MoveAhead": "ahead", "MoveBack": "back", "MoveLeft": "to the left", "MoveRight": "to the right"}
+_ESCAPE_OF = {"MoveAhead": "ahead", "MoveBack": "back", "RotateLeft": "turn_left", "RotateRight": "turn_right"}
+"""The tilt guard's `escape` label each action matches: the one move that passes while it holds."""
 
 
 def _duration(seconds: float) -> DurationMsg:
@@ -60,6 +62,14 @@ class Moves:
             logger.warning("Lane check failed: {}", exc)
             return None
 
+    def _tilt_stop(self, action: str) -> Optional[dict]:
+        """The tilt guard's status while it holds the robot stopped and `action` is not its escape
+        (the one move that gets the robot off what it climbed); None otherwise."""
+        status = self._bridge.tilt_stop()
+        if status is None or status.get("escape") == _ESCAPE_OF.get(action):
+            return None
+        return status
+
     def _blocker(self, bearing_deg: float) -> str:
         if self._blocker_source is not None:
             try:
@@ -90,6 +100,10 @@ class Moves:
             name = config.BACKUP_ACTION
         if not self._bridge.ready(client):
             return f"Move blocked: the robot's drive is not available (/{name} unavailable)"
+        tilted = self._tilt_stop(action)
+        if tilted is not None:
+            logger.info("{} refused: the tilt guard holds the robot ({}); its escape is {}", action, tilt_detail(tilted), tilted.get("escape") or "none")
+            return f"Move blocked by {tilt_blocker(tilted)}: did not move"
         if action == "MoveAhead":
             ahead = self._lane_ahead()
             if ahead is not None and ahead < config.LANE_STOP_M:
@@ -104,7 +118,14 @@ class Moves:
             return "Move blocked: Nav2 rejected the move (is the navigation stack active?)"
         deadline = time.monotonic() + magnitude / speed * 1.5 + 10.0
         lane_hit: Optional[float] = None
+        tilt_hit: Optional[dict] = None
         while not call.done and time.monotonic() < deadline:
+            tilted = self._tilt_stop(action)
+            if tilted is not None:
+                tilt_hit = tilted
+                call.cancel(2.0)
+                self._bridge.stop_robot(5)
+                break
             if action == "MoveAhead":
                 ahead = self._lane_ahead()
                 if ahead is not None and ahead < config.LANE_STOP_M:
@@ -118,6 +139,12 @@ class Moves:
         moved = 0.0
         if call.feedback is not None:
             moved = float(call.feedback.distance_traveled)
+        if tilt_hit is not None:
+            blocker = tilt_blocker(tilt_hit)
+            logger.info("{} stopped by the tilt guard after {:.2f} m ({}); its escape is {}", action, moved, tilt_detail(tilt_hit), tilt_hit.get("escape") or "none")
+            if moved > 0.01:
+                return f"Moved {moved:.2f} of {magnitude:.2f} m {direction}, then blocked by {blocker}"
+            return f"Move blocked by {blocker}: did not move"
         if lane_hit is not None:
             blocker = self._blocker(0.0)
             logger.info("MoveAhead stopped by the Kinect lane check: {:.2f} m ahead after {:.2f} m ({})", lane_hit, moved, blocker)
@@ -268,12 +295,29 @@ class Moves:
         goal = Spin.Goal()
         goal.target_yaw = float(sign * math.radians(commanded))
         goal.time_allowance = _duration(abs(math.radians(degrees)) / 0.4 * 1.5 + 3.0)
+        tilted = self._tilt_stop(action)
+        if tilted is not None:
+            logger.info("{} refused: the tilt guard holds the robot ({}); its escape is {}", action, tilt_detail(tilted), tilted.get("escape") or "none")
+            return f"Rotate blocked: did not turn ({config.TILT_BLOCKER}, {tilt_detail(tilted)})"
         call = self._bridge.call(self._bridge.spin, goal, config.SPIN_ACTION)
         if not call.wait_accepted(config.ACTION_ACCEPT_TIMEOUT_S) or not call.accepted:
             return "Rotate blocked: Nav2 rejected the spin (is the navigation stack active?)"
-        call.wait(abs(math.radians(degrees)) / 0.4 * 1.5 + 10.0)
+        deadline = time.monotonic() + abs(math.radians(degrees)) / 0.4 * 1.5 + 10.0
+        tilt_hit: Optional[dict] = None
+        while not call.done and time.monotonic() < deadline:
+            tilted = self._tilt_stop(action)
+            if tilted is not None:
+                tilt_hit = tilted
+                call.cancel(2.0)
+                self._bridge.stop_robot(5)
+                break
+            call.wait(0.1)
         if not call.done:
             call.cancel(2.0)
+        if tilt_hit is not None:
+            turned = abs(math.degrees(float(call.feedback.angular_distance_traveled))) if call.feedback is not None else 0.0
+            logger.info("{} stopped by the tilt guard after {:.0f} degrees ({})", action, turned, tilt_detail(tilt_hit))
+            return f"Rotate blocked: turned {turned:.0f} of {abs(degrees):.0f} degrees ({config.TILT_BLOCKER}, {tilt_detail(tilt_hit)})"
         if call.status == GoalStatus.STATUS_SUCCEEDED:
             return "Successfully rotated"
         turned = abs(math.degrees(float(call.feedback.angular_distance_traveled))) if call.feedback is not None else 0.0

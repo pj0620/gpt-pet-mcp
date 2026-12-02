@@ -10,12 +10,13 @@ callbacks only store what arrived (no decoding, no numpy work), so the executor 
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 import numpy as np
 import rclpy
@@ -35,6 +36,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from gpt_pet_mcp import config
@@ -50,6 +52,19 @@ LATCHED_QOS = QoSProfile(
 """slam_toolbox's /map and Nav2's costmaps are latched: a late subscriber still gets the last one."""
 CMD_VEL_QOS = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST)
 """What cmd_vel_shaper and the teleop limiter publish with; the controller subscribes best-effort."""
+
+
+def tilt_detail(status: Mapping[str, Any]) -> str:
+    """Why the tilt guard holds the robot, for a result text: "tilted 11°", or the silent sensor."""
+    if status.get("reason") == "imu_silent":
+        return "the tilt sensor is silent"
+    tilt = status.get("tilt_deg")
+    return "tilted" if tilt is None else f"tilted {float(tilt):.0f}°"
+
+
+def tilt_blocker(status: Mapping[str, Any]) -> str:
+    """What a drive the guard stopped says blocked it: "something under the wheels (tilted 11°)"."""
+    return f"{config.TILT_BLOCKER} ({tilt_detail(status)})"
 
 STATUS_NAMES = {
     GoalStatus.STATUS_UNKNOWN: "unknown",
@@ -211,6 +226,7 @@ class RosBridge:
         self._costmap_stamp: Optional[float] = None
         self._plan: Optional[PlanSnapshot] = None
         self._scan: Optional[Scan] = None
+        self._tilt: Optional[Tuple[float, str]] = None  # (monotonic stamp, the guard's JSON)
         self._tf: Optional[Buffer] = None
         self._tf_listener: Optional[TransformListener] = None
         self._cmd_vel = None
@@ -240,6 +256,7 @@ class RosBridge:
         node.create_subscription(
             LaserScan, config.SCAN_TOPIC, self._on_scan, qos_profile_sensor_data, callback_group=self._group
         )
+        node.create_subscription(String, config.TILT_STATUS_TOPIC, self._on_tilt, LATCHED_QOS, callback_group=self._group)
         self._cmd_vel = node.create_publisher(Twist, config.CMD_VEL_TOPIC, CMD_VEL_QOS)
         self._speed_limit = node.create_publisher(SpeedLimit, config.SPEED_LIMIT_TOPIC, 10)
         self.navigate = ActionClient(node, NavigateToPose, config.NAVIGATE_ACTION, callback_group=self._group)
@@ -317,6 +334,42 @@ class RosBridge:
         if scan is None or time.monotonic() - scan.stamp_s > max_age_s:
             return None
         return scan
+
+    def _on_tilt(self, msg: String) -> None:
+        with self._lock:
+            self._tilt = (time.monotonic(), msg.data)
+
+    def tilt(self, max_age_s: float = config.TILT_STATUS_MAX_AGE_S) -> Optional[Dict[str, Any]]:
+        """The tilt guard's last status (gpt-pet-v2 tilt_guard.py) with its `age_s`, or None when
+        the guard is absent or its status is older than `max_age_s` (it publishes at 10 Hz)."""
+        with self._lock:
+            tilt = self._tilt
+        if tilt is None:
+            return None
+        age = time.monotonic() - tilt[0]
+        if age > max_age_s:
+            return None
+        try:
+            status = json.loads(tilt[1])
+        except ValueError:
+            return None
+        if not isinstance(status, dict):
+            return None
+        status["age_s"] = round(age, 2)
+        return status
+
+    def tilt_stop(self) -> Optional[Dict[str, Any]]:
+        """The guard's status while it holds the robot stopped (and TILT_CHECK is on), else None."""
+        if not config.TILT_CHECK:
+            return None
+        status = self.tilt()
+        return status if status is not None and status.get("stopped") else None
+
+    def tilt_health(self) -> Dict[str, Any]:
+        status = self.tilt(max_age_s=5.0)
+        if status is None:
+            return {"guard": False}
+        return {key: status.get(key) for key in ("guard", "stopped", "reason", "pitch_deg", "roll_deg", "tilt_deg", "escape", "age_s")}
 
     def plan(self, max_age_s: float = 30.0) -> Optional[np.ndarray]:
         with self._lock:
@@ -483,4 +536,5 @@ class RosBridge:
             "scan": scan is not None,
             "nav2": self.nav2_ready(),
             "cmd_vel_subscribers": self.cmd_vel_subscribers(),
+            "tilt_guard": self.tilt(max_age_s=5.0) is not None,
         }

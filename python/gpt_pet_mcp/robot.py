@@ -103,6 +103,7 @@ class Robot:
         health = self.bridge.health()
         health["camera"] = self.camera.health()
         health["tilt"] = {"node": self.tilt.ready(), "commanded_deg": self.tilt.tilt_deg(), "measured_deg": self.tilt.measured()}
+        health["tilt_guard"] = self.bridge.tilt_health()  # the robot-side guard on the body's tilt
         health["detector"] = self.detector.health()
         health["people"] = self.people.health()
         health["attention"] = contract.ATTENTION_ENABLED

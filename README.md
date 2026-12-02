@@ -140,8 +140,22 @@ Same signatures and texts, different mechanics, all from that campaign:
   libfreenect ≥ 0.5.5 and its audio firmware: `kinect_ros2/patches/` (gpt-pet-v2's
   `bin/robot/update_and_relaunch.sh` runs the setup).
 - `set_nav_goal`'s `speed_mps` is accepted and reported, but drives run at the fixed 0.1 m/s.
+- A body that is no longer level (a wheel on a shoe, a cable, a book; or the robot lifted) stops
+  every motion: the robot-side tilt guard (gpt-pet-v2 `startup/scripts/tilt_guard.py`, on the
+  ICM20948) zeros `/cmd_vel` beyond its `stop_deg` and lets only the reverse of the climb through.
+  The tools notice within 0.3 s: "Moved X of Y m ahead, then blocked by something under the wheels
+  (tilted 11°)", "Move blocked by something under the wheels (tilted 11°): did not move" for any
+  move but the guard's escape, `failed: blocked by something under the wheels near (x, z) (tilted
+  11°)` for a goal, "Rotate blocked: ... (something under the wheels, tilted 11°)", and attention
+  ends with "the robot is tilted (...)". `GPTPET_MCP_TILT_CHECK=0` makes the tools ignore the
+  guard (the robot-side cut stays). `regression/test_robot_tilt_live.py` covers it, the lifted
+  part with an operator (`GPTPET_MCP_TILT_OPERATOR=1`).
 
 ## Robot-side prerequisites (gpt-pet-v2/ros2_ws)
+
+The tilt guard is one of them: `client.launch.py` runs `tilt_guard` (bot_ws `startup`) and feeds
+the controller from `/cmd_vel_safe`; this server reads its `/tilt_guard/status` (JSON). Without the
+node the tools drive as before and `health["tilt_guard"]` says `{"guard": false}`.
 
 - The Kinect driver fork (`github.com/pj0620/kinect_ros2`) needs the `tilt_deg` parameter (the
   motor), `publish_rate_hz` (5 Hz over WiFi), `depth_registered` and a device-wait loop; the Jetson

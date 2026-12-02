@@ -36,7 +36,7 @@ def kind_is_arrival(kind: str) -> bool:
 from gpt_pet_mcp import config
 from gpt_pet_mcp.attention import standoff_point
 from gpt_pet_mcp.frames import Pose2D, dist_xz, heading_toward, quaternion_from_yaw, to_ros_xy, to_sim_xz, yaw_to_ros
-from gpt_pet_mcp.ros_bridge import ActionCall, RosBridge
+from gpt_pet_mcp.ros_bridge import ActionCall, RosBridge, tilt_detail
 
 
 class NavError(ValueError):
@@ -376,6 +376,7 @@ class RobotNavManager:
         bridge = self._bridge
         last = bridge.pose()
         lane_hit: Optional[float] = None
+        tilt_hit: Optional[dict] = None
         lane_check_at = 0.0
         while not call.done:
             if cancel.wait(config.PROGRESS_SAMPLE_S):
@@ -385,6 +386,13 @@ class RobotNavManager:
             now = time.monotonic()
             if now - lane_check_at >= config.LANE_CHECK_PERIOD_S:
                 lane_check_at = now
+                tilted = bridge.tilt_stop()
+                if tilted is not None:
+                    tilt_hit = tilted
+                    logger.info("Nav goal {}: the tilt guard stopped the robot ({}); ending the drive", goal.goal_id, tilt_detail(tilted))
+                    call.cancel(config.CANCEL_TIMEOUT_S)
+                    bridge.stop_robot(5)
+                    break
                 ahead = self._lane_ahead()
                 if ahead is not None and ahead < config.NAV_LANE_STOP_M:
                     lane_hit = ahead
@@ -411,6 +419,10 @@ class RobotNavManager:
         status = call.status
         pose = bridge.pose()
         where = f" near ({pose.x:.2f}, {pose.z:.2f})" if pose is not None else ""
+        if tilt_hit is not None:
+            # the robot-side guard holds the robot: a wheel climbed something, or it was lifted
+            self._finish("failed", f"blocked by {config.TILT_BLOCKER}{where} ({tilt_detail(tilt_hit)})")
+            return
         if lane_hit is not None:
             # Close to the destination this is the arrival (the camera stops the robot a safe
             # standoff short of a seat or a low object the lidar never saw); earlier in the path it
