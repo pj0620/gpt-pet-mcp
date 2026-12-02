@@ -80,7 +80,7 @@ async def test_a_lifted_robot_refuses_to_move_and_recovers_once_set_down(robot_u
     listed = tool_json(await call(robot_url, "list_destinations"))
     targets = [d for d in (listed.get("destinations") or []) if d.get("id")]
     if targets:
-        result = tool_json(await call(robot_url, "set_nav_goal", {"target_id": targets[0]["id"]}))
+        result = tool_json(await call(robot_url, "set_nav_goal", {"destination_id": targets[0]["id"]}))
         assert "goal_id" in result, result
         deadline = time.monotonic() + 30.0
         status = tool_json(await call(robot_url, "get_nav_status"))

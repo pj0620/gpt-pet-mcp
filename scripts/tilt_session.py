@@ -133,7 +133,7 @@ async def session(url: str, recorder: Recorder, wait_s: float) -> Dict[str, Any]
     listed = tool_json(await call(url, "list_destinations"))
     targets = [d for d in (listed.get("destinations") or []) if d.get("id")]
     if targets:
-        result = tool_json(await call(url, "set_nav_goal", {"target_id": targets[0]["id"]}))
+        result = tool_json(await call(url, "set_nav_goal", {"destination_id": targets[0]["id"]}))
         status = tool_json(await call(url, "get_nav_status"))
         deadline = time.monotonic() + 30.0
         while status.get("state") not in TERMINAL and time.monotonic() < deadline:
