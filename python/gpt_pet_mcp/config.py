@@ -43,6 +43,13 @@ CAMERA_INFO_FALLBACK = (525.0, 525.0, 319.5, 239.5)  # fx, fy, cx, cy of a Kinec
 KINECT_WIDTH_PX = 640
 KINECT_HEIGHT_PX = 480
 TILT_TIMEOUT_S = 5.0
+TILT_SETTLE_S = _env_float("GPTPET_MCP_TILT_SETTLE_S", 4.0)
+"""do_look (and a drive levelling the camera) waits this long for /kinect/tilt_state, the Kinect's
+accelerometer, to reach the commanded angle. Measured 2026-12-01: 27 degrees in ~2 s, level in
+~1 s. A driver that publishes no tilt_state is not waited for."""
+TILT_ARRIVE_TOL_DEG = 4.0  # measured within this of the command counts as arrived (27 reads 26)
+TILT_STABLE_DEG = 1.0  # ... and two consecutive samples this close: the head has stopped
+TILT_FRAME_LAG_S = 0.25  # after arrival, a view waits for a colour frame at least this much newer
 
 # --- object and person detection (pj-ubuntu's GPU) ---
 DETECTOR_MODEL = _env_str("GPTPET_MCP_DETECTOR", "yolov8s-worldv2.pt")

@@ -188,7 +188,12 @@ class Robot:
             return None
         d, us, vs = d[ok], us[ok], vs[ok]
         x = d * (us - intr.cx) / intr.fx  # right of the camera
-        height = config.CAMERA_HEIGHT_M - d * (vs - intr.cy) / intr.fy  # above the floor, camera level
+        down = d * (vs - intr.cy) / intr.fy  # below the optical axis
+        # the camera pitched up by the tilt motor (the accelerometer's angle when it reports one)
+        measured = self.tilt.measured()
+        pitch = np.radians(measured if measured is not None else self.tilt.tilt_deg())
+        height = config.CAMERA_HEIGHT_M + d * np.sin(pitch) - down * np.cos(pitch)  # above the floor
+        forward = d * np.cos(pitch) + down * np.sin(pitch)  # along the floor, from the lens
         lane = (np.abs(x) < half_width) & (height > config.LANE_MIN_HEIGHT_M) & (height < config.LANE_MAX_HEIGHT_M)
         saturated = int((lane & (d <= config.LANE_SATURATION_M)).sum()) >= config.LANE_SATURATED_POINTS
         # the minimum-range value also shows up for a frame or two while the robot turns past
@@ -198,7 +203,7 @@ class Robot:
             return 0.0  # something is closer than the Kinect can measure
         if int(lane.sum()) < config.LANE_MIN_POINTS:
             return None
-        z = np.sort(d[lane])
+        z = np.sort(forward[lane])
         nearest = float(z[config.LANE_MIN_POINTS - 1])  # the N-th nearest sample: specks do not count
         return max(0.0, nearest - (config.BUMPER_FORWARD_M - config.CAMERA_FORWARD_M))
 
@@ -397,6 +402,8 @@ class Robot:
             self.tilt.set(up_deg)
         except TiltError as exc:
             return f"Look failed: {exc}"
+        # the next view must show the new angle: wait for a frame captured after the head stopped
+        self.camera.wait_frame_after(time.monotonic() + config.TILT_FRAME_LAG_S)
         camera = self._camera_block()
         suffix = " (ended attention)" if ended_attention else ""
         if camera["tilt_deg"] > 0:

@@ -322,7 +322,7 @@ class RobotAttentionManager:
                 self._robot.nav.cancel(wait=True)
         if state == "lost" and tilt_up:
             try:
-                self._robot.tilt.set(0.0)  # nobody to look up at any more
+                self._robot.tilt.set(0.0, wait=False)  # nobody to look up at any more
             except Exception as exc:  # noqa: BLE001
                 logger.info("Attention: could not level the camera ({})", exc)
         logger.info("Attention ended: {} ({})", state, reason)
@@ -439,7 +439,7 @@ class RobotAttentionManager:
         want_up = tilt_wanted(seen.distance_m, tilt_up)
         if want_up != tilt_up:
             try:
-                robot.tilt.set(config.CAMERA_TILT_UP_DEG if want_up else 0.0)
+                robot.tilt.set(config.CAMERA_TILT_UP_DEG if want_up else 0.0, wait=False)  # the 4 Hz tick must not block on the motor
                 with self._state_lock:
                     self._tilt_up = want_up
             except Exception as exc:  # noqa: BLE001

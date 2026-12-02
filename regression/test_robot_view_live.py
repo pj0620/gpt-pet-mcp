@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import io
+import math
+from typing import Tuple
 
 import pytest
 from PIL import Image
@@ -45,15 +47,65 @@ async def test_list_destinations_remembers_the_view(robot_url):
         assert len(dest["target"]) == 2
 
 
+def _vertical_shift_px(before: bytes, after: bytes, max_shift: int = 330, min_overlap: int = 60) -> float:
+    """How far the scene moved down between two frames: the row offset with the best normalised
+    correlation, searched explicitly (a 27 degree tilt moves the scene ~209 px, more than half the
+    frame, where an FFT correlation wraps around). Tilting up by a moves the scene down by
+    about fy * tan(a)."""
+    import numpy as np
+
+    a = np.asarray(Image.open(io.BytesIO(before)).convert("L"), dtype=np.float64)[::2, ::2]
+    b = np.asarray(Image.open(io.BytesIO(after)).convert("L"), dtype=np.float64)[::2, ::2]
+    h = a.shape[0]
+    best_dy, best_score = 0, -2.0
+    for dy in range(-max_shift // 2, max_shift // 2 + 1):  # rows of the half-size image
+        if h - abs(dy) < min_overlap // 2:
+            continue
+        pa = a[: h - dy] if dy >= 0 else a[-dy:]
+        pb = b[dy:] if dy >= 0 else b[: h + dy]
+        pa, pb = pa - pa.mean(), pb - pb.mean()
+        score = float((pa * pb).sum() / (np.sqrt((pa * pa).sum() * (pb * pb).sum()) + 1e-9))
+        if score > best_score:
+            best_dy, best_score = dy, score
+    return float(best_dy * 2)
+
+
+async def _view_frame(robot_url) -> Tuple[dict, bytes]:
+    """The view's payload and the raw colour frame (view://rgb, no annotation boxes)."""
+    from fastmcp import Client
+
+    view = tool_json(await call(robot_url, "get_current_view"))
+    async with Client(robot_url) as client:
+        contents = await client.read_resource("view://rgb")
+    import base64
+
+    return view, base64.b64decode(contents[0].blob)
+
+
 async def test_look_up_and_straight(robot_url):
+    """The texts and the reported angle, and that the camera physically moved: a view after
+    looking up shows the scene shifted down by the tilt (11-26 this passed on texts alone while the
+    Kinect's motor never moved)."""
+    await call(robot_url, "do_look", {"direction": "straight"})  # whatever a previous run left behind
+    level_view, level_jpeg = await _view_frame(robot_url)
+    assert level_view["camera"]["tilt_deg"] == 0.0
     up = tool_json(await call(robot_url, "do_look", {"direction": "up"}))
     up = up["result"] if isinstance(up, dict) else up
     assert up.startswith("Camera tilted up 27 degrees"), up
-    assert tool_json(await call(robot_url, "get_current_view"))["camera"]["tilt_deg"] == 27.0
+    up_view, up_jpeg = await _view_frame(robot_url)
+    assert up_view["camera"]["tilt_deg"] == 27.0
+    shift = _vertical_shift_px(level_jpeg, up_jpeg)
+    expected = 410.0 * math.tan(math.radians(27.0))  # fy of the 500 px frame
+    print(f"look up: scene moved {shift:.0f} px down (expected about {expected:.0f})")
+    assert 0.5 * expected <= shift <= 1.5 * expected, f"the camera did not tilt: scene moved {shift:.0f} px"
     straight = tool_json(await call(robot_url, "do_look", {"direction": "straight"}))
     straight = straight["result"] if isinstance(straight, dict) else straight
     assert straight.startswith("Camera level"), straight
-    assert tool_json(await call(robot_url, "get_current_view"))["camera"]["tilt_deg"] == 0.0
+    back_view, back_jpeg = await _view_frame(robot_url)
+    assert back_view["camera"]["tilt_deg"] == 0.0
+    back = _vertical_shift_px(level_jpeg, back_jpeg)
+    print(f"look straight: {back:.0f} px from the first level view")
+    assert abs(back) <= 0.15 * expected, f"the camera did not come back level: {back:.0f} px"
 
 
 async def test_map_shows_the_robot(robot_url):

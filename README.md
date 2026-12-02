@@ -134,7 +134,11 @@ Same signatures and texts, different mechanics, all from that campaign:
   `failed: blocked by X near (x, z) (seen by the camera N m ahead)`.
 - Drives to objects end 0.7 m from the detected centre (`GPTPET_MCP_OBJECT_STANDOFF_M`).
 - `do_rotate` asks Nav2 for 7° less than requested (`GPTPET_MCP_ROTATE_OVERSHOOT_DEG`).
-- `do_look` reports the commanded tilt; this robot's Kinect for Windows motor does not move yet.
+- `do_look` returns once the Kinect's accelerometer (`/kinect/tilt_state`) confirms the angle and a
+  frame from the new angle is in (about 2 s); a motor that does not get there returns
+  "Look failed: the tilt motor did not reach ...". The robot's model 1473 Kinect tilts only with
+  libfreenect ≥ 0.5.5 and its audio firmware: `kinect_ros2/patches/` (gpt-pet-v2's
+  `bin/robot/update_and_relaunch.sh` runs the setup).
 - `set_nav_goal`'s `speed_mps` is accepted and reported, but drives run at the fixed 0.1 m/s.
 
 ## Robot-side prerequisites (gpt-pet-v2/ros2_ws)

@@ -40,7 +40,7 @@ brain run) did not run.
 | `do_move` left/right | pass after redesign | strafing failed (20 cm real for 30, 45–170° of yaw); turn-drive-turn: 33 and 38 cm for 30, heading back within 2–6° | ~15 s per side-step, needs room to turn |
 | `do_move` blocked | partial | a bottle the lidar cannot see: refused at 0.40 m, "Moved 0.23 of 2.00 m ahead, then blocked by an obstacle" from 0.7 m | blocker unnamed at close range; the stop distance never verified with tape |
 | `do_rotate` | fix deployed, not re-measured | S5: 8 spins, constant overshoot +7–10° (CV 5.6 %); now subtracts 7° | needs a re-run of S5 |
-| `do_look` | **fail on hardware** | texts and `camera.tilt_deg` correct; the image, the floor-plane pitch and `/kinect/tilt_state` show no motion | Kinect for Windows motor (USB 045e:02c2) not driven by the kinect_ros2 fork |
+| `do_look` | **fixed 2026-12-01** (failed on 11-27) | 11-27: texts and `camera.tilt_deg` correct, nothing moved. 12-01: the scene shifts 206–210 px for a 27° look (209 predicted), level again within 2 px, three runs | see "Follow-up" below |
 | `set_attention`, `cancel_attention`, `get_attention_status` | not run | S10–S12 not reached (11-26 covered framing and the manual-control ending only) | and with `do_look` dead, "tilt up when close" is cosmetic |
 
 ## What changed on the day
@@ -66,10 +66,7 @@ All deployed to pj-ubuntu and pushed.
 
 ## Open issues, in order of impact
 
-1. **The Kinect does not tilt.** Commands reach the driver ("tilt -> 27 deg" in its log) but
-   nothing moves and `/kinect/tilt_state` stays 0. The unit is a Kinect for Windows. Fix in the
-   kinect_ros2 fork (motor control for 045e:02c2, and report the accelerometer's real tilt); until
-   then `do_look` and the attention tilt are no-ops.
+1. ~~**The Kinect does not tilt.**~~ Fixed 2026-12-01, see "Follow-up" below.
 2. **`speed_mps` is not enforced.** Nav2's MPPI ignores the `/speed_limit` the server publishes;
    either wire it (the controller's speed-limit topic and units) or document a fixed 0.1 m/s in the
    contract text.
@@ -262,3 +259,35 @@ The 1 m drives are exact by tape; the 0.3–0.5 m ones run 3–8 cm long.
 The robot ended beside the chair rather than square to it (open issue 9). The box at 1.07 m ahead /
 0.6 m right sat at a 29° bearing, just outside the camera's 57° view; it was detected only from
 the re-set position.
+
+## Follow-up 2026-12-01: the tilt fixed end to end
+
+**Cause.** The robot's Kinect is a **model 1473** (camera `bcdDevice` 2.05; its motor device
+`045e:02c2` does nothing). That model tilts through its **audio device**, and only once the audio
+device runs Microsoft's audio firmware. Three things stood in the way:
+
+1. The driver linked Ubuntu's libfreenect **0.5.3**, which predates motor control through the audio
+   device; a 0.7.5 build sat unused in /usr/local because `libfreenectConfig.cmake` names the
+   library only and the linker found the distro copy first.
+2. No `audios.bin` on the robot.
+3. libfreenect's "keep-alive" step USB-resets the audio device before opening it; with the device
+   still in its bootloader, the reset times out on the Jetson and drops it off the bus (`error -71`,
+   `LIBUSB_ERROR_NO_DEVICE`).
+
+**Fix.**
+
+| repo | change |
+|---|---|
+| kinect_ros2 fork (PR #1, 194f594, 8854424) | CMake links the libfreenect next to its config (rpath, warning below 0.5.5); `patches/libfreenect-1473-keepalive.patch` (no reset while in the bootloader); `patches/install_libfreenect_tilt.sh` (patch, build, install, fetch `audios.bin` from Microsoft's Xbox 360 update with libfreenect's `fwfetcher.py`, SHA-256 check) |
+| gpt-pet-v2 (PR #3, 854faf7, 9a9cc4d) | submodule bump; `bin/robot/update_and_relaunch.sh` runs the setup script |
+| gpt-pet-mcp (PR #4) | `do_look` waits for two stable accelerometer readings within 4° of the target and then for a colour frame captured afterwards; a motor that does not arrive returns "Look failed: the tilt motor did not reach ..."; after a server restart the reported angle comes from the accelerometer, not an assumed 0; the attention loop retilts without blocking; the Kinect lane check projects depth with the real camera pitch |
+
+**Measured.** Standalone, from a cold start (firmware uploaded by libfreenect itself): commands of
+10 / 15 / 20 / 27 / −10° reached 10 / 16 / 19 / 26 / −9° within ~2 s and level again within ~1 s.
+Through ROS: `tilt_deg` 27 → `/kinect/tilt_state` 26.0. Through MCP: `do_look up` returns in about
+2 s; `test_look_up_and_straight` now compares the robot's raw frames before and after and finds
+the scene 206–210 px lower (209 predicted for 27°) and back within 2 px; robot view tier 5/5,
+server tier 7/7.
+
+Still open for the tilt: the attention tools' "tilt up when close" now physically moves the camera
+but S10–S12 have not been run.

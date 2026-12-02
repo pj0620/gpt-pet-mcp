@@ -243,6 +243,18 @@ class CameraFeed:
             self._decoded = (key, frame)
         return frame
 
+    def wait_frame_after(self, t_monotonic: float, timeout_s: float = 2.0) -> bool:
+        """Block until a colour frame that arrived after `t_monotonic` is in, so a view taken next
+        shows the camera where it is now (the stream runs at 5 Hz over WiFi)."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._lock:
+                rgb = self._rgb[-1] if self._rgb else None
+            if rgb is not None and rgb.arrived > t_monotonic:
+                return True
+            time.sleep(0.05)
+        return False
+
     def latest_rgb_png(self) -> Optional[bytes]:
         try:
             frame = self.latest_pair(max_age_s=60.0)
@@ -268,6 +280,14 @@ class CameraFeed:
         }
 
 
+def _snap_tilt(measured: float) -> float:
+    """The contract's angles (level, up) when the accelerometer is within tolerance of one."""
+    for angle in (0.0, config.CAMERA_TILT_UP_DEG):
+        if abs(measured - angle) <= config.TILT_ARRIVE_TOL_DEG:
+            return angle
+    return float(round(measured))
+
+
 class KinectTilt:
     """The Kinect's tilt motor through the driver node's `tilt_deg` parameter."""
 
@@ -276,6 +296,7 @@ class KinectTilt:
         self._node_name = node_name
         self._lock = threading.Lock()
         self._commanded = 0.0
+        self._commanded_known = False  # becomes true with the first tilt_state sample or command
         self._measured: Optional[float] = None
         self._measured_at: Optional[float] = None
 
@@ -286,6 +307,12 @@ class KinectTilt:
         with self._lock:
             self._measured = float(msg.data)
             self._measured_at = time.monotonic()
+            if not self._commanded_known:
+                # The driver keeps its angle across a restart of this server: until the first
+                # command, report where the camera really points (snapped to the contract's 0 / 27
+                # when within tolerance) instead of assuming level.
+                self._commanded = _snap_tilt(self._measured)
+                self._commanded_known = True
 
     def tilt_deg(self) -> float:
         with self._lock:
@@ -300,7 +327,12 @@ class KinectTilt:
     def ready(self) -> bool:
         return self._bridge.parameter_service_ready(self._node_name)
 
-    def set(self, degrees: float) -> None:
+    def set(self, degrees: float, wait: bool = True) -> Optional[float]:
+        """Command the motor; with `wait`, block until the accelerometer reports the angle (within
+        TILT_ARRIVE_TOL_DEG, at most TILT_SETTLE_S) and return the measured angle. A motor that
+        does not get there raises TiltError: the parameter alone proves nothing (2026-11-27, a
+        Kinect whose motor never moved while every command was accepted). None = no tilt_state
+        to wait for, or `wait` off (the attention loop must not block on the motor)."""
         ok, reason = self._bridge.set_parameter(self._node_name, "tilt_deg", float(degrees), config.TILT_TIMEOUT_S)
         if not ok:
             if "unavailable" in reason:
@@ -308,4 +340,41 @@ class KinectTilt:
             raise TiltError(reason)
         with self._lock:
             self._commanded = float(degrees)
-        logger.info("Kinect tilt -> {:g} deg (measured {})", degrees, self.measured())
+            self._commanded_known = True
+        if not wait:
+            logger.info("Kinect tilt -> {:g} deg (not waiting; measured {})", degrees, self.measured())
+            return None
+        measured = self.wait_arrival(float(degrees))
+        logger.info("Kinect tilt -> {:g} deg (measured {})", degrees, measured)
+        return measured
+
+    def _sample(self) -> Tuple[Optional[float], Optional[float]]:
+        with self._lock:
+            if self._measured_at is None or time.monotonic() - self._measured_at > 5.0:
+                return None, None
+            return self._measured, self._measured_at
+
+    def wait_arrival(self, degrees: float, settle_s: float = config.TILT_SETTLE_S) -> Optional[float]:
+        """Wait for two consecutive accelerometer samples within tolerance of the target and of each
+        other: the first sample inside the band comes while the head is still moving."""
+        deadline = time.monotonic() + settle_s
+        last: Optional[float] = None
+        prev: Optional[Tuple[float, float]] = None  # (value, stamp) of the last in-band sample
+        while True:
+            last, stamp = self._sample()
+            if last is not None and abs(last - degrees) <= config.TILT_ARRIVE_TOL_DEG:
+                if prev is not None and stamp != prev[1] and abs(last - prev[0]) <= config.TILT_STABLE_DEG:
+                    return last
+                if prev is None or stamp != prev[1]:
+                    prev = (last, stamp)
+            else:
+                prev = None
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        if last is None:
+            logger.warning("Kinect tilt -> {:g} deg: no {} to confirm the motor moved", degrees, config.TILT_STATE_TOPIC)
+            return None
+        with self._lock:
+            self._commanded = float(round(last))  # views report where the camera really points
+        raise TiltError(f"the tilt motor did not reach {degrees:g} degrees within {settle_s:g} s (it reads {last:.0f})")
