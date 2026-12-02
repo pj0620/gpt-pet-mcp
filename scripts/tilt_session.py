@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import rclpy  # noqa: E402
+from fastmcp.exceptions import ToolError  # noqa: E402
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data  # noqa: E402
 from sensor_msgs.msg import Imu  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
@@ -133,13 +134,18 @@ async def session(url: str, recorder: Recorder, wait_s: float) -> Dict[str, Any]
     listed = tool_json(await call(url, "list_destinations"))
     targets = [d for d in (listed.get("destinations") or []) if d.get("id")]
     if targets:
-        result = tool_json(await call(url, "set_nav_goal", {"destination_id": targets[0]["id"]}))
-        status = tool_json(await call(url, "get_nav_status"))
-        deadline = time.monotonic() + 30.0
-        while status.get("state") not in TERMINAL and time.monotonic() < deadline:
-            await asyncio.sleep(0.5)
+        try:
+            result = tool_json(await call(url, "set_nav_goal", {"destination_id": targets[0]["id"]}))
+        except ToolError as exc:
+            # the server refused the goal before any drive (no path: a destination from an older map)
+            check("nav_goal_failed_for_tilt", True, f"skipped: {targets[0]['id']} refused ({exc})"[:200])
+        else:
             status = tool_json(await call(url, "get_nav_status"))
-        check("nav_goal_failed_for_tilt", status.get("state") == "failed" and BLOCKER in (status.get("reason") or ""), {"goal": result.get("goal_id"), "state": status.get("state"), "reason": status.get("reason")})
+            deadline = time.monotonic() + 30.0
+            while status.get("state") not in TERMINAL and time.monotonic() < deadline:
+                await asyncio.sleep(0.5)
+                status = tool_json(await call(url, "get_nav_status"))
+            check("nav_goal_failed_for_tilt", status.get("state") == "failed" and BLOCKER in (status.get("reason") or ""), {"goal": result.get("goal_id"), "state": status.get("state"), "reason": status.get("reason")})
     else:
         check("nav_goal_failed_for_tilt", True, "skipped: no destinations known yet")
     peak = max((s.get("tilt_deg") or 0.0) for s in recorder.statuses if s.get("stopped"))
