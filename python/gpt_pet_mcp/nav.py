@@ -35,7 +35,17 @@ def kind_is_arrival(kind: str) -> bool:
 
 from gpt_pet_mcp import config
 from gpt_pet_mcp.attention import standoff_point
-from gpt_pet_mcp.frames import Pose2D, dist_xz, heading_toward, quaternion_from_yaw, to_ros_xy, to_sim_xz, yaw_to_ros
+from gpt_pet_mcp.frames import (
+    Pose2D,
+    dist_xz,
+    heading_toward,
+    lane_faces_route,
+    quaternion_from_yaw,
+    route_offset_deg,
+    to_ros_xy,
+    to_sim_xz,
+    yaw_to_ros,
+)
 from gpt_pet_mcp.ros_bridge import ActionCall, RosBridge, tilt_detail
 
 
@@ -93,6 +103,7 @@ class NavGoal:
     cum_from: List[float] = field(default_factory=list)
     cum_to: List[float] = field(default_factory=list)  # path length from the start to each corner
     length_m: float = 0.0
+    start_xz: Optional[Tuple[float, float]] = None  # where the robot stood when the path was planned
 
 
 class RobotNavManager:
@@ -114,10 +125,28 @@ class RobotNavManager:
     def set_blocker_source(self, source) -> None:
         self._blocker_source = source
 
-    def set_lane_source(self, source) -> None:
+    def set_lane_source(self, source, reset=None) -> None:
         """A callable -> metres to the nearest thing in the lane ahead by the Kinect (None = clear),
-        polled while a drive runs: what the lidar plane misses (seats, bottles, low boxes)."""
+        polled while a drive runs: what the lidar plane misses (seats, bottles, low boxes).
+        `reset` forgets what earlier checks saw, called while the check waits for the robot to
+        face its route, so frames from the turn never count toward a stop."""
         self._lane_source = source
+        self._lane_reset = reset
+
+    def _lane_forget(self) -> None:
+        reset = getattr(self, "_lane_reset", None)
+        if reset is not None:
+            try:
+                reset()
+            except Exception:  # noqa: BLE001 - a camera hiccup must not end a drive
+                pass
+
+    def _route_offset(self, goal: NavGoal, pose: Optional[Pose2D]) -> Optional[float]:
+        """Degrees between the robot's heading and the route ahead; None when there is nothing to judge."""
+        if pose is None:
+            return None
+        path = ([goal.start_xz] if goal.start_xz is not None else []) + [(c["x"], c["z"]) for c in goal.corners]
+        return route_offset_deg(pose, path, config.NAV_LANE_LOOKAHEAD_M, config.NAV_LANE_ROUTE_MIN_M)
 
     def _lane_ahead(self) -> Optional[float]:
         source = getattr(self, "_lane_source", None)
@@ -351,6 +380,7 @@ class RobotNavManager:
             cum_from=cum_from,
             cum_to=cum_to,
             length_m=length,
+            start_xz=robot.xz,
         )
 
     # --- following ---
@@ -378,6 +408,8 @@ class RobotNavManager:
         lane_hit: Optional[float] = None
         tilt_hit: Optional[dict] = None
         lane_check_at = 0.0
+        turning = False  # the lane check is waiting for the robot to face its route
+        self._lane_forget()  # what the camera saw before this drive does not count
         while not call.done:
             if cancel.wait(config.PROGRESS_SAMPLE_S):
                 if not call.wait(config.CANCEL_TIMEOUT_S):
@@ -393,7 +425,23 @@ class RobotNavManager:
                     call.cancel(config.CANCEL_TIMEOUT_S)
                     bridge.stop_robot(5)
                     break
-                ahead = self._lane_ahead()
+                offset = self._route_offset(goal, bridge.pose())
+                if lane_faces_route(offset, config.NAV_LANE_ALIGN_DEG):
+                    if turning:
+                        logger.info("Nav goal {}: facing the route; the lane check is back on", goal.goal_id)
+                        turning = False
+                    ahead = self._lane_ahead()
+                else:
+                    # the camera looks at what the robot is turning away from, not at the route
+                    if not turning:
+                        logger.info(
+                            "Nav goal {}: the route lies {:.0f} degrees off the heading; the lane check waits until the robot has turned",
+                            goal.goal_id,
+                            offset,
+                        )
+                        turning = True
+                    self._lane_forget()
+                    ahead = None
                 if ahead is not None and ahead < config.NAV_LANE_STOP_M:
                     lane_hit = ahead
                     logger.info("Nav goal {}: the Kinect sees something {:.2f} m ahead in the lane; stopping", goal.goal_id, ahead)

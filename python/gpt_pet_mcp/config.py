@@ -119,6 +119,19 @@ the drive; only what is dead ahead does."""
 """A lane stop with no more path left than this, on a drive to an object or a person, counts as
 the arrival (the camera kept the robot a standoff short of a seat or a low thing the lidar never
 mapped); earlier in the path it is a block."""
+NAV_LANE_ALIGN_DEG = _env_float("GPTPET_MCP_NAV_LANE_ALIGN_DEG", 45.0)
+"""A Nav2 drive's lane check waits while the route ahead lies more than this to either side of
+the robot's heading: the camera then looks at what the robot is turning away from, not at the
+route. A drive that starts facing what the robot just reached (a cabinet 0.4 m ahead, the route
+behind it) is no longer stopped before it has turned (2026-12-23 run 3: two drives stopped at
+0.00 m within 0.4 s, facing 104 and 127 degrees off their routes). The MPPI controller turns in
+place while the route is more than 57 degrees off (PathAngleCritic max_angle_to_furthest 1.0), so
+the check is back on before the robot drives far. 0 checks whatever the heading (the old way)."""
+NAV_LANE_LOOKAHEAD_M = 0.5
+"""The route direction is the bearing to the point this far along the path from the point on it
+nearest the robot."""
+NAV_LANE_ROUTE_MIN_M = 0.3
+"""With that point closer than this (at the goal, turning to face it) the check runs as before."""
 LANE_STOP_M = _env_float("GPTPET_MCP_LANE_STOP_M", 0.6)
 """do_move MoveAhead stops when the Kinect sees something in the lane closer than this to the
 bumper. The lidar plane misses bottles, shoes and low boxes (2026-11-27: a bottle at 0.5 m was pushed

@@ -131,7 +131,9 @@ Same signatures and texts, different mechanics, all from that campaign:
   yaw (`GPTPET_MCP_SIDESTEP_MODE=strafe` keeps a heading-held strafe for a floor that grips).
 - Forward drives and Nav2 goals stop for what the Kinect depth sees in the lane ahead (bottles,
   seats, low boxes), which the lidar plane misses: "Moved X of Y m ahead, then blocked by ..." or
-  `failed: blocked by X near (x, z) (seen by the camera N m ahead)`.
+  `failed: blocked by X near (x, z) (seen by the camera N m ahead)`. A Nav2 drive's check waits
+  while its route lies more than 45° off the heading (`GPTPET_MCP_NAV_LANE_ALIGN_DEG`), so a
+  drive that starts facing what the robot just reached is not stopped before it has turned.
 - Drives to objects end 0.7 m from the detected centre (`GPTPET_MCP_OBJECT_STANDOFF_M`).
 - `do_rotate` asks Nav2 for 7° less than requested (`GPTPET_MCP_ROTATE_OVERSHOOT_DEG`).
 - `do_look` returns once the Kinect's accelerometer (`/kinect/tilt_state`) confirms the angle and a

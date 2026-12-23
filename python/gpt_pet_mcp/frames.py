@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 from gpt_pet_mcp import config
 
@@ -97,6 +97,52 @@ def bearing_to(pose: Pose2D, target_xz: Tuple[float, float]) -> float:
     dx = target_xz[0] - pose.x
     dz = target_xz[1] - pose.z
     return wrap_deg(math.degrees(math.atan2(dx, dz)) - pose.yaw_deg)
+
+
+def route_carrot(path: Sequence[Tuple[float, float]], at_xz: Tuple[float, float], lookahead_m: float) -> Optional[Tuple[float, float]]:
+    """The point `lookahead_m` along the polyline `path` from the point on it nearest `at_xz`
+    (the path's end when less is left). Measuring from the nearest point, not from a corner
+    count, keeps it ahead of a robot that cut a corner. None for an empty path."""
+    if not path:
+        return None
+    if len(path) == 1:
+        return path[0]
+    best_d, best_i, best_t = math.inf, 0, 0.0
+    for i in range(len(path) - 1):
+        (ax, az), (bx, bz) = path[i], path[i + 1]
+        dx, dz = bx - ax, bz - az
+        seg2 = dx * dx + dz * dz
+        t = 0.0 if seg2 <= 1e-12 else max(0.0, min(1.0, ((at_xz[0] - ax) * dx + (at_xz[1] - az) * dz) / seg2))
+        d = math.hypot(ax + t * dx - at_xz[0], az + t * dz - at_xz[1])
+        if d < best_d:
+            best_d, best_i, best_t = d, i, t
+    left = lookahead_m
+    (ax, az), (bx, bz) = path[best_i], path[best_i + 1]
+    px, pz = ax + best_t * (bx - ax), az + best_t * (bz - az)
+    for i in range(best_i, len(path) - 1):
+        bx, bz = path[i + 1]
+        seg = math.hypot(bx - px, bz - pz)
+        if seg >= left:
+            return (px + (bx - px) * left / seg, pz + (bz - pz) * left / seg)
+        left -= seg
+        px, pz = bx, bz
+    return path[-1]
+
+
+def route_offset_deg(pose: Pose2D, path: Sequence[Tuple[float, float]], lookahead_m: float = 0.5, min_ahead_m: float = 0.3) -> Optional[float]:
+    """Where the route ahead lies relative to the robot's heading (degrees, positive to the
+    right): the bearing to `route_carrot`. None when that point is within `min_ahead_m` of the
+    robot (at the goal, turning to face it): no route direction to judge."""
+    carrot = route_carrot(path, pose.xz, lookahead_m)
+    if carrot is None or math.hypot(carrot[0] - pose.x, carrot[1] - pose.z) < min_ahead_m:
+        return None
+    return bearing_to(pose, carrot)
+
+
+def lane_faces_route(offset_deg: Optional[float], align_deg: float) -> bool:
+    """Whether the camera's lane looks along the route: no route direction to judge, the check
+    switched to ignore headings (`align_deg` <= 0), or the route within `align_deg` of ahead."""
+    return offset_deg is None or align_deg <= 0.0 or abs(offset_deg) <= align_deg
 
 
 def heading_toward(from_xz: Tuple[float, float], to_xz: Tuple[float, float]) -> float:

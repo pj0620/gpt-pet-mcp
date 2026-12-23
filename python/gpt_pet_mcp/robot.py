@@ -71,7 +71,7 @@ class Robot:
         self.nav.set_blocker_source(lambda: self.objects.blocker_name(self.bridge.pose(), 0.0))
         self.moves.set_blocker_source(lambda bearing: self.objects.blocker_name(self.bridge.pose(), bearing))
         self.moves.set_lane_source(self.obstacle_ahead_m)
-        self.nav.set_lane_source(lambda: self.obstacle_ahead_m(config.NAV_LANE_HALF_WIDTH_M))
+        self.nav.set_lane_source(lambda: self.obstacle_ahead_m(config.NAV_LANE_HALF_WIDTH_M), reset=self.forget_lane)
         self.detector.load_in_background()
         self.people.load_in_background()
         self._started = True
@@ -165,6 +165,10 @@ class Robot:
         return cells[near]
 
     # --- get_current_view ---
+
+    def forget_lane(self) -> None:
+        """Start the contact-range streak over: earlier frames no longer count toward a stop."""
+        self._lane_saturated_streak = 0
 
     def obstacle_ahead_m(self, half_width_m: Optional[float] = None) -> Optional[float]:
         """The nearest thing in the robot's lane by the Kinect depth, in metres from the front
