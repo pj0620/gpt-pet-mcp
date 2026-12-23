@@ -49,6 +49,12 @@ accelerometer, to reach the commanded angle. Measured 2026-12-01: 27 degrees in 
 ~1 s. A driver that publishes no tilt_state is not waited for."""
 TILT_ARRIVE_TOL_DEG = 4.0  # measured within this of the command counts as arrived (27 reads 26)
 TILT_STABLE_DEG = 1.0  # ... and two consecutive samples this close: the head has stopped
+TILT_STALL_TOL_DEG = _env_float("GPTPET_MCP_TILT_STALL_TOL", 10.0)
+"""A head that has stopped (two samples within TILT_STABLE_DEG) this close to the command has gone
+as far as it will: do_look succeeds at the measured angle instead of waiting out TILT_SETTLE_S.
+Measured 2026-12-22: commanded 27, the head reaches 20-22 in ~1.8 s and holds there (in 2026-11
+it reached 26); every look in two robot runs timed out at 4 s ("Look failed") while the camera was
+in fact tilted ~21 degrees."""
 TILT_FRAME_LAG_S = 0.25  # after arrival, a view waits for a colour frame at least this much newer
 
 # --- object and person detection (pj-ubuntu's GPU) ---
@@ -209,6 +215,15 @@ PASSAGE_DEDUPE_M = 0.5
 MAX_CEILING_Y_M = 2.2  # ignore points above this when boxing a passage region
 COSTMAP_FREE_MAX = 40  # global costmap cells up to this cost count as floor the robot fits on
 COSTMAP_RADIUS_M = 6.0  # free cells this far from the robot are offered for snapping
+
+# --- reflections (reflection.py) ---
+REFLECTION_CHECK = _env_float("GPTPET_MCP_REFLECTION_CHECK", 1.0) > 0
+"""Drop object destinations that sit behind an obstacle with nothing at their own spot (objects
+reflected in a mirror). 0 turns the check off."""
+REFLECTION_MIN_COST = 99  # global costmap cost from which a cell is an obstacle (99 inscribed, 100 lethal)
+REFLECTION_START_M = 0.3  # the robot's own footprint is cleared in the costmap: start the sight line here
+REFLECTION_BEHIND_M = 0.5  # the obstacle must be at least this far in front of the object
+REFLECTION_SUPPORT_R_M = 0.25  # an obstacle this close to the object means the lidar sees it: real
 
 # --- person and attention (ai2thor-mcp attention.py) ---
 PERSON_LABEL = "Person"

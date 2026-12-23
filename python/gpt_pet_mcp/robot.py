@@ -29,6 +29,7 @@ from gpt_pet_mcp.moves import Moves
 from gpt_pet_mcp.nav import NavError, RobotNavManager
 from gpt_pet_mcp.objects import ObjectTracker
 from gpt_pet_mcp.perception import detect_passages
+from gpt_pet_mcp.reflection import occluder_m
 from gpt_pet_mcp.ros_bridge import RosBridge
 
 HEALTH_LOG_S = 10.0
@@ -223,6 +224,7 @@ class Robot:
         if self.people.enabled:
             detections = detections + self.people.detect(frame.rgb, frame.depth_m)
         tracks = self.objects.update(detections, frame.depth_m, frame.intr, pose, camera_pos, horizon)
+        costmap = self.bridge.costmap.grid() if config.REFLECTION_CHECK else None
         object_records = []
         for track in tracks:
             if track.label in config.EXCLUDED_OBJECT_TYPES or track.bbox is None:
@@ -230,6 +232,17 @@ class Robot:
             bbox = track.bbox
             if (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) < config.MIN_OBJECT_BBOX_AREA_PX:
                 continue
+            if costmap is not None:
+                grid, origin, res = costmap
+                hidden_at = occluder_m(grid, origin, res, pose.xz, (track.position["x"], track.position["z"]))
+                if hidden_at is not None:
+                    logger.info(
+                        "View: dropped {} at {:.1f} m: an obstacle {:.1f} m away hides it and nothing is at its spot (a reflection)",
+                        track.track_id,
+                        track.distance_m or 0.0,
+                        hidden_at,
+                    )
+                    continue
             obj = self.objects.obj_dict(track)
             description = describe_object(obj, pose.position, pose.yaw_deg)
             if track.is_person:

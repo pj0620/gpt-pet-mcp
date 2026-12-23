@@ -356,14 +356,20 @@ class KinectTilt:
 
     def wait_arrival(self, degrees: float, settle_s: float = config.TILT_SETTLE_S) -> Optional[float]:
         """Wait for two consecutive accelerometer samples within tolerance of the target and of each
-        other: the first sample inside the band comes while the head is still moving."""
+        other: the first sample inside the band comes while the head is still moving. A head that
+        stops short of the target but within TILT_STALL_TOL_DEG has reached its limit: that counts
+        as arrived, and the views report the measured angle."""
         deadline = time.monotonic() + settle_s
         last: Optional[float] = None
         prev: Optional[Tuple[float, float]] = None  # (value, stamp) of the last in-band sample
         while True:
             last, stamp = self._sample()
-            if last is not None and abs(last - degrees) <= config.TILT_ARRIVE_TOL_DEG:
+            if last is not None and abs(last - degrees) <= max(config.TILT_ARRIVE_TOL_DEG, config.TILT_STALL_TOL_DEG):
                 if prev is not None and stamp != prev[1] and abs(last - prev[0]) <= config.TILT_STABLE_DEG:
+                    if abs(last - degrees) > config.TILT_ARRIVE_TOL_DEG:
+                        with self._lock:
+                            self._commanded = float(round(last))  # views report where it really points
+                        logger.info("Kinect tilt -> {:g} deg: the head stopped at {:.0f} (its limit)", degrees, last)
                     return last
                 if prev is None or stamp != prev[1]:
                     prev = (last, stamp)

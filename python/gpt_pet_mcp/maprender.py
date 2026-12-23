@@ -120,6 +120,7 @@ class OccupancyGridRenderer:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._image: Optional[np.ndarray] = None  # classified, (rows, cols)
+        self._grid: Optional[np.ndarray] = None  # the raw values (-1 unknown, 0-100), (rows, cols)
         self._origin: Tuple[float, float] = (0.0, 0.0)  # world (x, y) of the grid's corner
         self._resolution: float = RESOLUTION_M
         self._updates = 0
@@ -129,6 +130,7 @@ class OccupancyGridRenderer:
         image = classify(grid)
         with self._lock:
             self._image = image
+            self._grid = grid
             self._origin = (float(origin_x), float(origin_y))
             self._resolution = float(resolution)
             self._updates += 1
@@ -146,6 +148,14 @@ class OccupancyGridRenderer:
     def known_cells(self) -> int:
         with self._lock:
             return 0 if self._image is None else int(np.count_nonzero(self._image != UNKNOWN_GREY))
+
+    def grid(self) -> Optional[Tuple[np.ndarray, Tuple[float, float], float]]:
+        """The latest raw grid with its origin (x, z) and resolution; None before the first one.
+        The array is replaced, never written, so callers may read it without the lock."""
+        with self._lock:
+            if self._grid is None:
+                return None
+            return self._grid, self._origin, self._resolution
 
     def free_cells_xz(self, data_free_max: int = config.COSTMAP_FREE_MAX) -> Optional[np.ndarray]:
         """Centres (x, z) of the cells drawn free; None before the first grid."""
